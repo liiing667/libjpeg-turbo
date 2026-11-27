@@ -994,6 +994,100 @@ bailout:
   free(rgbBuf);
 }
 
+/* Ensure that each file scanned with a reused TurboJPEG instance retains its
+ * own format conclusion.  A failed header scan must not leave the dimensions,
+ * colorspace, or other per-image metadata of a previously scanned legal image
+ * in place, and a tables-only datastream (which contains no image) must not
+ * establish or alter the format conclusion.
+ */
+static void headerStateTest(void)
+{
+  int w = 16, h = 16, i;
+  void *rgbBuf = NULL;
+  unsigned char *jpegBuf = NULL;
+  size_t jpegSize;
+  tjhandle handle = NULL;
+  /* A file whose magic bytes do not identify it as a JPEG image. */
+  unsigned char nonJPEG[] = { 'P', 'K', 0x03, 0x04, 'N', 'O', 'T', 'J', 'P',
+                              'E', 'G' };
+  /* A JPEG datastream containing tables but no image (no SOS marker). */
+  unsigned char tablesOnly[] = { 0xFF, 0xD8, 0xFF, 0xD9 };
+
+  if ((rgbBuf = malloc(w * h * 4 * sampleSize)) == NULL)
+    THROW("Memory allocation failure");
+  for (i = 0; i < w * h * 4; i++) {
+    if (random() < RAND_MAX / 2) setVal(rgbBuf, i, 0);
+    else setVal(rgbBuf, i, maxSample);
+  }
+  jpegSize = tj3JPEGBufSize(w, h, TJSAMP_444);
+  if ((jpegBuf = (unsigned char *)tj3Alloc(jpegSize)) == NULL)
+    THROW("Memory allocation failure");
+
+  if ((handle = tj3Init(TJINIT_DECOMPRESS)) == NULL)
+    THROW_TJ(NULL);
+
+  /* Scan a legal image and record its format conclusion. */
+  {
+    tjhandle compHandle = tj3Init(TJINIT_COMPRESS);
+
+    if (!compHandle) THROW_TJ(NULL);
+    TRY_TJ(compHandle, tj3Set(compHandle, TJPARAM_QUALITY, 100));
+    TRY_TJ(compHandle, tj3Set(compHandle, TJPARAM_SUBSAMP, TJSAMP_444));
+    if (lossless) {
+      TRY_TJ(compHandle, tj3Set(compHandle, TJPARAM_LOSSLESS, 1));
+      TRY_TJ(compHandle, tj3Set(compHandle, TJPARAM_PRECISION, precision));
+      TRY_TJ(compHandle,
+             tj3Set(compHandle, TJPARAM_LOSSLESSPSV, ((psv++ - 1) % 7) + 1));
+    }
+    if (precision <= 8) {
+      TRY_TJ(compHandle, tj3Compress8(compHandle, rgbBuf, w, 0, h, TJPF_RGBX,
+                                      &jpegBuf, &jpegSize));
+    } else if (precision <= 12) {
+      TRY_TJ(compHandle, tj3Compress12(compHandle, (short *)rgbBuf, w, 0, h,
+                                       TJPF_RGBX, &jpegBuf, &jpegSize));
+    } else {
+      TRY_TJ(compHandle, tj3Compress16(compHandle, (unsigned short *)rgbBuf, w,
+                                       0, h, TJPF_RGBX, &jpegBuf, &jpegSize));
+    }
+    tj3Destroy(compHandle);
+  }
+  TRY_TJ(handle, tj3DecompressHeader(handle, jpegBuf, jpegSize));
+  if (tj3Get(handle, TJPARAM_JPEGWIDTH) != w ||
+      tj3Get(handle, TJPARAM_JPEGHEIGHT) != h ||
+      tj3Get(handle, TJPARAM_COLORSPACE) == TJCS_DEFAULT)
+    THROW("Incorrect format conclusion for legal JPEG image");
+
+  /* An unknown-format file must fail and must invalidate the previous file's
+     format conclusion. */
+  if (tj3DecompressHeader(handle, nonJPEG, sizeof(nonJPEG)) != -1)
+    THROW("tj3DecompressHeader() accepted a non-JPEG file");
+  if (tj3Get(handle, TJPARAM_JPEGWIDTH) != -1 ||
+      tj3Get(handle, TJPARAM_JPEGHEIGHT) != -1 ||
+      tj3Get(handle, TJPARAM_SUBSAMP) != TJSAMP_UNKNOWN ||
+      tj3Get(handle, TJPARAM_COLORSPACE) != TJCS_DEFAULT)
+    THROW("Failed scan left stale per-image metadata in the instance");
+
+  /* A tables-only datastream primes the decompressor with tables but contains
+     no image, so it must not establish or alter the format conclusion. */
+  TRY_TJ(handle, tj3DecompressHeader(handle, tablesOnly,
+                                    sizeof(tablesOnly)));
+  if (tj3Get(handle, TJPARAM_JPEGWIDTH) != -1 ||
+      tj3Get(handle, TJPARAM_JPEGHEIGHT) != -1 ||
+      tj3Get(handle, TJPARAM_COLORSPACE) != TJCS_DEFAULT)
+    THROW("Tables-only scan altered the per-image format conclusion");
+
+  /* A subsequent legal image must establish a fresh, correct conclusion. */
+  TRY_TJ(handle, tj3DecompressHeader(handle, jpegBuf, jpegSize));
+  if (tj3Get(handle, TJPARAM_JPEGWIDTH) != w ||
+      tj3Get(handle, TJPARAM_JPEGHEIGHT) != h ||
+      tj3Get(handle, TJPARAM_COLORSPACE) == TJCS_DEFAULT)
+    THROW("Format conclusion not restored after a successful scan");
+
+bailout:
+  tj3Destroy(handle);
+  tj3Free(jpegBuf);
+  free(rgbBuf);
+}
 
 #define BYTESWAP16(array, index, value) { \
   array[index] = (unsigned char)((unsigned int)(value) >> 8); \
@@ -1992,6 +2086,8 @@ int main(int argc, char *argv[])
   overflowTest();
   if (!doYUV)
     errorTest();
+  if (!doYUV)
+    headerStateTest();
   if (!lossless && !alloc && !doYUV)
     extraMarkersTest();
   if (!lossless && alloc && !doYUV && precision == 8)

@@ -57,6 +57,16 @@ circumstances, this might have caused an out-of-bounds array access when
 decompressing to a 12-bit-per-sample output image, but in practice the issue
 was only detectable with ASan or MSan.
 
+8. Fixed an issue whereby `tj3DecompressHeader()` left the per-image format
+metadata (dimensions, colorspace, subsampling, precision, density, and ICC
+profile) from a previously scanned JPEG image in the TurboJPEG instance when a
+subsequent header scan failed or when a tables-only datastream was passed to
+the function.  This could cause a long-running application that reused a
+TurboJPEG instance to scan multiple images (such as an upload worker) to
+authenticate an unknown or malformed file using the successful format
+conclusion of the previous file.  The per-image metadata is now reset before
+every header scan, so each file retains its own format conclusion.
+
 
 3.2.1
 =====

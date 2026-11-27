@@ -570,6 +570,42 @@ static void setDecompParameters(tjinstance *this)
   this->densityUnits = this->dinfo.density_unit;
 }
 
+/* Invalidate the per-image format conclusions and cached metadata that were
+ * derived from a previous JPEG header.  This must be called before a new
+ * header is scanned so that, if the new image is not a JPEG image or its
+ * header is malformed, a failed scan cannot leave the dimensions, colorspace,
+ * or other format metadata of the previous image in place.  Otherwise a
+ * long-running process that reuses a TurboJPEG instance (e.g. a worker in an
+ * upload pipeline that scans multiple images back to back) could authenticate
+ * an unknown or malformed file using the successful format conclusion of the
+ * previous file.  All of the fields below are output-only parameters for a
+ * decompression (or transform) instance, so resetting them does not affect
+ * any parameter configured by the caller with tj3Set().  Compression-specific
+ * parameters (such as the precision used by lossless compression) are
+ * associated with the compression half of the instance and are untouched.
+ */
+static void clearDecompParameters(tjinstance *this)
+{
+  this->subsamp = TJSAMP_UNKNOWN;
+  this->jpegWidth = -1;
+  this->jpegHeight = -1;
+  this->precision = 8;
+  this->colorspace = TJCS_DEFAULT;
+  this->progressive = FALSE;
+  this->arithmetic = FALSE;
+  this->lossless = FALSE;
+  this->losslessPSV = 1;
+  this->losslessPt = 0;
+  this->xDensity = 1;
+  this->yDensity = 1;
+  this->densityUnits = 0;
+
+  free(this->decompICCBuf);
+  this->decompICCBuf = NULL;
+  this->decompICCSize = 0;
+  this->decompMarkerSize = 0;
+  this->decompCommentSize = 0;
+}
 
 static void processFlags(tjhandle handle, int flags, int operation)
 {
@@ -1956,6 +1992,12 @@ DLLEXPORT int tj3DecompressHeader(tjhandle handle,
     THROW("Invalid argument");
 
   CATCH_LIBJPEG(this);
+
+  /* Every file must retain its own format conclusion.  Discard any per-image
+     metadata cached from a previous file before scanning this file's header,
+     so a failed scan can never be authenticated using a previous file's
+     metadata. */
+  clearDecompParameters(this);
 
   jpeg_mem_src_tj(dinfo, jpegBuf, jpegSize);
 
