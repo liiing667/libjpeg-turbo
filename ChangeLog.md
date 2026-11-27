@@ -57,6 +57,18 @@ circumstances, this might have caused an out-of-bounds array access when
 decompressing to a 12-bit-per-sample output image, but in practice the issue
 was only detectable with ASan or MSan.
 
+8. Fixed an issue whereby `tj3DecompressHeader()` did not reset the per-image
+dimensions and other format metadata before scanning a new JPEG header, so a
+failed scan (for instance, an image whose dimensions exceeded the supported
+maximum) left the metadata of the previously scanned image in place.  This
+could cause a long-running application that reused a TurboJPEG instance to
+process multiple images (such as an image quarantine worker) to size the
+destination buffer for one image using the dimensions of another image,
+resulting in a buffer overrun, or to validate an image against the wrong
+dimension boundary and thus accept an image that should have been rejected.
+The per-image metadata is now reset before every header scan, so each image is
+validated against its own dimensions.
+
 
 3.2.1
 =====

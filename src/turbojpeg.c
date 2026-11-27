@@ -570,6 +570,45 @@ static void setDecompParameters(tjinstance *this)
   this->densityUnits = this->dinfo.density_unit;
 }
 
+/* Invalidate the per-image format metadata (dimensions, colorspace, etc.) that
+ * was derived from a previously scanned JPEG header.  This must be called
+ * before a new header is scanned so that, if the new image is malformed or is
+ * rejected because its dimensions are too large, a failed scan cannot leave
+ * the dimensions or other format metadata of the previous image in place.
+ * Otherwise a long-running process that reuses a TurboJPEG instance (e.g. a
+ * worker in an image quarantine service that processes multiple images back to
+ * back) could use the previous image's dimensions to size the destination
+ * buffer for the next image, resulting in a buffer overrun, or could validate
+ * the next image against the previous image's size limit and thus accept an
+ * image that should have been rejected.
+ *
+ * All of the fields below are output-only parameters for a decompression (or
+ * transform) instance, so resetting them does not affect any parameter that
+ * the caller configured with tj3Set().  The fields are restored from the
+ * current image by setDecompParameters() if the header scan succeeds. */
+static void clearDecompParameters(tjinstance *this)
+{
+  this->subsamp = TJSAMP_UNKNOWN;
+  this->jpegWidth = -1;
+  this->jpegHeight = -1;
+  this->precision = 8;
+  this->colorspace = TJCS_DEFAULT;
+  this->progressive = FALSE;
+  this->arithmetic = FALSE;
+  this->lossless = FALSE;
+  this->losslessPSV = 1;
+  this->losslessPt = 0;
+  this->xDensity = 1;
+  this->yDensity = 1;
+  this->densityUnits = 0;
+
+  free(this->decompICCBuf);
+  this->decompICCBuf = NULL;
+  this->decompICCSize = 0;
+  this->decompMarkerSize = 0;
+  this->decompCommentSize = 0;
+}
+
 
 static void processFlags(tjhandle handle, int flags, int operation)
 {
@@ -1956,6 +1995,12 @@ DLLEXPORT int tj3DecompressHeader(tjhandle handle,
     THROW("Invalid argument");
 
   CATCH_LIBJPEG(this);
+
+  /* Every image must retain its own format conclusion.  Discard any per-image
+     metadata cached from a previous image before scanning this image's header,
+     so a failed or rejected scan can never cause a subsequent image to be
+     sized or validated using the previous image's dimensions. */
+  clearDecompParameters(this);
 
   jpeg_mem_src_tj(dinfo, jpegBuf, jpegSize);
 

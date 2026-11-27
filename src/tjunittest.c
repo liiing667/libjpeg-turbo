@@ -995,6 +995,106 @@ bailout:
 }
 
 
+/* Ensure that each image scanned or decompressed with a reused TurboJPEG
+ * instance is validated against its own dimensions.  A failed scan of an
+ * oversized image must not leave the dimensions of a previously scanned image
+ * in place, because that could cause the next image to be sized or validated
+ * using the wrong dimension boundary (resulting in a buffer overrun or in an
+ * image that should have been rejected being accepted.) */
+static void dimensionStateTest(void)
+{
+  int w = 16, h = 16, i;
+  void *rgbBuf = NULL;
+  unsigned char *jpegBuf = NULL, *hugeBuf = NULL;
+  size_t jpegSize, hugeSize;
+  tjhandle handle = NULL;
+
+  if ((rgbBuf = malloc(w * h * 4 * sampleSize)) == NULL)
+    THROW("Memory allocation failure");
+  for (i = 0; i < w * h * 4; i++) {
+    if (random() < RAND_MAX / 2) setVal(rgbBuf, i, 0);
+    else setVal(rgbBuf, i, maxSample);
+  }
+  jpegSize = tj3JPEGBufSize(w, h, TJSAMP_444);
+  if ((jpegBuf = (unsigned char *)tj3Alloc(jpegSize)) == NULL)
+    THROW("Memory allocation failure");
+
+  if ((handle = tj3Init(TJINIT_COMPRESS)) == NULL)
+    THROW_TJ(NULL);
+  TRY_TJ(handle, tj3Set(handle, TJPARAM_NOREALLOC, 1));
+  if (lossless) {
+    TRY_TJ(handle, tj3Set(handle, TJPARAM_LOSSLESS, lossless));
+    TRY_TJ(handle, tj3Set(handle, TJPARAM_LOSSLESSPSV, ((psv++ - 1) % 7) + 1));
+  } else {
+    TRY_TJ(handle, tj3Set(handle, TJPARAM_QUALITY, 100));
+    TRY_TJ(handle, tj3Set(handle, TJPARAM_SUBSAMP, TJSAMP_444));
+  }
+  if (precision <= 8) {
+    TRY_TJ(handle, tj3Compress8(handle, (unsigned char *)rgbBuf, w, 0, h,
+                                TJPF_RGBX, &jpegBuf, &jpegSize));
+  } else if (precision <= 12) {
+    TRY_TJ(handle, tj3Compress12(handle, (short *)rgbBuf, w, 0, h, TJPF_RGBX,
+                                 &jpegBuf, &jpegSize));
+  } else {
+    TRY_TJ(handle, tj3Compress16(handle, (unsigned short *)rgbBuf, w, 0, h,
+                                 TJPF_RGBX, &jpegBuf, &jpegSize));
+  }
+  tj3Destroy(handle);  handle = NULL;
+
+  /* Make a copy of the legal image and enlarge its SOF dimensions beyond
+   * JPEG_MAX_DIMENSION.  The entropy data are irrelevant, because
+   * jpeg_read_header() rejects the image as soon as it reaches the SOF. */
+  if ((hugeBuf = (unsigned char *)tj3Alloc(jpegSize)) == NULL)
+    THROW("Memory allocation failure");
+  memcpy(hugeBuf, jpegBuf, jpegSize);
+  hugeSize = jpegSize;
+  for (i = 0; i + 9 < (int)jpegSize; i++) {
+    if (hugeBuf[i] == 0xFF && hugeBuf[i + 1] >= 0xC0 &&
+        hugeBuf[i + 1] <= 0xC3) {
+      hugeBuf[i + 5] = hugeBuf[i + 7] = 0xFF;   /* height = 65535 */
+      hugeBuf[i + 6] = hugeBuf[i + 8] = 0xFF;   /* width = 65535 */
+      break;
+    }
+  }
+  if (i + 9 >= (int)jpegSize)
+    THROW("Could not locate SOF marker")
+
+  if ((handle = tj3Init(TJINIT_DECOMPRESS)) == NULL)
+    THROW_TJ(NULL);
+
+  /* A legal image establishes its own dimensions. */
+  TRY_TJ(handle, tj3DecompressHeader(handle, jpegBuf, jpegSize));
+  if (tj3Get(handle, TJPARAM_JPEGWIDTH) != w ||
+      tj3Get(handle, TJPARAM_JPEGHEIGHT) != h)
+    THROW("Incorrect dimensions for legal JPEG image");
+
+  /* An oversized image must be rejected, and it must not leave the previous
+   * image's dimensions in place as the conclusion for the next image. */
+  if (tj3DecompressHeader(handle, hugeBuf, hugeSize) != -1)
+    THROW("tj3DecompressHeader() accepted an oversized image");
+  if (tj3Get(handle, TJPARAM_JPEGWIDTH) != -1 ||
+      tj3Get(handle, TJPARAM_JPEGHEIGHT) != -1 ||
+      tj3Get(handle, TJPARAM_SUBSAMP) != TJSAMP_UNKNOWN ||
+      tj3Get(handle, TJPARAM_COLORSPACE) != TJCS_DEFAULT)
+    THROW("Failed scan left stale dimensions in the instance");
+
+  /* Each scan must validate dimensions independently, and a subsequent legal
+   * image must establish a fresh, correct conclusion. */
+  if (tj3DecompressHeader(handle, hugeBuf, hugeSize) != -1)
+    THROW("tj3DecompressHeader() accepted an oversized image");
+  TRY_TJ(handle, tj3DecompressHeader(handle, jpegBuf, jpegSize));
+  if (tj3Get(handle, TJPARAM_JPEGWIDTH) != w ||
+      tj3Get(handle, TJPARAM_JPEGHEIGHT) != h)
+    THROW("Dimensions not restored after a successful scan");
+
+bailout:
+  tj3Destroy(handle);
+  tj3Free(jpegBuf);
+  tj3Free(hugeBuf);
+  free(rgbBuf);
+}
+
+
 #define BYTESWAP16(array, index, value) { \
   array[index] = (unsigned char)((unsigned int)(value) >> 8); \
   array[index + 1] = (unsigned char)((unsigned int)(value) & 0xFF); \
@@ -1992,6 +2092,8 @@ int main(int argc, char *argv[])
   overflowTest();
   if (!doYUV)
     errorTest();
+  if (!doYUV)
+    dimensionStateTest();
   if (!lossless && !alloc && !doYUV)
     extraMarkersTest();
   if (!lossless && alloc && !doYUV && precision == 8)
