@@ -164,6 +164,12 @@ if(WITH_TESTS)
       target_include_directories(bmpsizetest PRIVATE
         ${CMAKE_SOURCE_DIR}/src/spng/zlib)
     endif()
+
+    add_executable(colormaptest ../src/colormaptest.c
+      ../src/rdbmp.c ../src/rdtarga.c ../src/cdjpeg.c)
+    set_property(TARGET colormaptest PROPERTY COMPILE_FLAGS
+      ${CDJPEG_COMPILE_FLAGS})
+    target_link_libraries(colormaptest jpeg)
   endif()
 endif()
 

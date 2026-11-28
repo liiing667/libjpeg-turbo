@@ -965,6 +965,12 @@ if(ENABLE_STATIC)
         target_include_directories(bmpsizetest-static PRIVATE
           ${CMAKE_SOURCE_DIR}/src/spng/zlib)
       endif()
+
+      add_executable(colormaptest-static src/colormaptest.c
+        src/rdbmp.c src/rdtarga.c src/cdjpeg.c)
+      set_property(TARGET colormaptest-static PROPERTY COMPILE_FLAGS
+        ${CDJPEG_COMPILE_FLAGS})
+      target_link_libraries(colormaptest-static jpeg-static)
     endif()
   endif()
 endif()
@@ -1347,6 +1353,7 @@ foreach(libtype ${TEST_LIBTYPES})
 
   if(UNIX)
     add_test(NAME bmpsizetest-${libtype} COMMAND bmpsizetest${suffix})
+    add_test(NAME colormaptest-${libtype} COMMAND colormaptest${suffix})
   endif()
 
   # These tests are carefully crafted to provide full coverage of as many of
